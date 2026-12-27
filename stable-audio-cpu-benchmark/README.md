@@ -1,10 +1,24 @@
-# Stable Audio 3 Small-Music CPU API
+# Stable Audio 3 Small-Music and Small-SFX CPU API
 
 Use the RunPod API key with `POST /v2/{endpoint_id}/run` to submit a generation
 job and `GET /v2/{endpoint_id}/status/{job_id}` to check its result. Completed
 generation jobs return a signed WAV URL in `output.audio_url`.
 
-## Generate from text
+Both models use the same queue and storage credentials. Each worker downloads
+both sets of weights, then runs one job at a time. The existing music CPU
+endpoint can be upgraded in place. Build from the repository root using
+`docker build -f stable-audio-cpu-benchmark/Dockerfile .`.
+
+## Generate a sound effect
+
+Send `{"input":{"model":"small-sfx","prompt":"Short wooden click","seconds":2,"seed":42}}`.
+The default is 4 seconds. SFX accepts text only. Verify `output.model` before
+using the result. See [SFX](../stable-audio-sfx-cpu/README.md) for the CLI.
+
+## Generate music from text
+
+Use `model: "small-music"` or omit it for compatibility with existing clients.
+Music is the only model that accepts reference uploads, variations and inpainting.
 
 ```json
 {

@@ -1,5 +1,6 @@
-"""RunPod Small-Music worker using the official CPU CLI."""
+"""RunPod Small-Music and Small-SFX worker using the official CPU CLI."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import hashlib
 import os
@@ -11,6 +12,7 @@ from tempfile import TemporaryDirectory
 import time
 import wave
 
+import sfx
 from gpu_handler import parse_input
 
 
@@ -55,7 +57,7 @@ def reference_options(data, seconds):
     return reference_id, strength, None
 
 
-class CpuMusicWorker:
+class CpuAudioWorker:
     def __init__(self):
         import boto3
         from botocore.config import Config
@@ -71,8 +73,10 @@ class CpuMusicWorker:
         from weights import SHARED, dec_rel, dit_rel, ensure_local
 
         started = time.perf_counter()
-        for model_file in (SHARED[0][0], dit_rel("sm-music", PRECISION), dec_rel("same-s", PRECISION)):
-            ensure_local(model_file)
+        files = [SHARED[0][0], dit_rel("sm-music", PRECISION),
+                 dit_rel("sm-sfx", PRECISION), dec_rel("same-s", PRECISION)]
+        with ThreadPoolExecutor(max_workers=len(files)) as pool:
+            list(pool.map(ensure_local, files))
         self.weight_setup_ms = round((time.perf_counter() - started) * 1000)
 
     def create_reference_upload(self, data, reference_id):
@@ -145,6 +149,12 @@ class CpuMusicWorker:
         data = job.get("input")
         try:
             if isinstance(data, dict):
+                # Existing music and reference clients omit model.
+                model = data.get("model", "small-music")
+                if model == "small-sfx":
+                    return sfx.handler(job, storage=self.storage, setup_ms=self.weight_setup_ms)
+                if model != "small-music":
+                    raise ValueError("model must be small-music or small-sfx")
                 operation = data.get("operation", "generate")
                 if operation == "create_reference_upload":
                     return self.create_reference_upload(data, job_key)
@@ -215,5 +225,5 @@ class CpuMusicWorker:
 if __name__ == "__main__":
     from runpod.serverless import start
 
-    worker = CpuMusicWorker()
+    worker = CpuAudioWorker()
     start({"handler": worker.handle})

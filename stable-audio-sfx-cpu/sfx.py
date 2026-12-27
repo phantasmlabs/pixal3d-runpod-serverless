@@ -6,7 +6,7 @@ import sys
 import time
 import wave
 from concurrent.futures import ThreadPoolExecutor
-from functools import lru_cache
+from functools import lru_cache, partial
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -51,7 +51,7 @@ def render(prompt, seconds, seed):
     return audio
 
 
-def handler(job):
+def handler(job, *, storage=None, setup_ms=0):
     job_key = hashlib.sha256(job["id"].encode()).hexdigest()
     try:
         args = options(job.get("input"), job_key)
@@ -83,4 +83,4 @@ if __name__ == "__main__":
     with ThreadPoolExecutor(3) as pool:
         list(pool.map(ensure_local, [SHARED[0][0], dit_rel("sm-sfx", "w8a8"), dec_rel("same-s", "w8a8")]))
     setup_ms = round((time.perf_counter() - begin) * 1000)
-    start({"handler": handler})
+    start({"handler": partial(handler, storage=storage, setup_ms=setup_ms)})
