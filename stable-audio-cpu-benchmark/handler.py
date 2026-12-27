@@ -1,11 +1,13 @@
-"""RunPod Small-Music and Small-SFX worker using the official CPU CLI."""
+"""One RunPod CPU queue for Small-Music, Small-SFX and Clay PBR baking."""
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -25,6 +27,39 @@ MAX_REFERENCE_BYTES = 40 * 1024 * 1024
 UPLOAD_URL_SECONDS = 600
 SAMPLE_RATE = 44100
 SAMPLES_PER_LATENT = 4096
+BAKE_URLS = {"high_url", "low_url", "put_url"}
+
+
+def run_baker(data):
+    if set(data) != BAKE_URLS | {"operation"} or any(
+        not isinstance(data[key], str) or not 1 <= len(data[key]) <= 4096 for key in BAKE_URLS
+    ):
+        return {"error": "PBR requires only high_url, low_url and put_url"}
+    # No audio credentials or signed URLs in the child environment, command line or logs.
+    with TemporaryDirectory() as scratch:
+        env = {"HOME": scratch, "TMPDIR": scratch, "PATH": "/usr/local/bin:/usr/bin:/bin",
+               "CLAY_BLENDER": "/opt/blender/blender", "OPENBLAS_NUM_THREADS": "1"}
+        script = Path(__file__).resolve().parent / "baker" / "main.py"
+        with subprocess.Popen([sys.executable, "-Bs", str(script)], env=env, cwd=scratch,
+                              start_new_session=True, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as child:
+            try:
+                output, _ = child.communicate(json.dumps(data).encode(), timeout=680)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                child.communicate()
+                return {"error": "PBR bake timed out"}
+        if child.returncode == 0:
+            try:
+                result = json.loads(output)
+                if isinstance(result, dict) and ("error" in result or result.get("format") == "glb"):
+                    return result
+            except ValueError:
+                pass
+        return {"error": "PBR bake process failed"}
 
 
 def reference_options(data, seconds):
@@ -149,6 +184,10 @@ class CpuAudioWorker:
         data = job.get("input")
         try:
             if isinstance(data, dict):
+                if data.get("operation") == "pbr_bake":
+                    return run_baker(data)
+                if BAKE_URLS.intersection(data) or "glb_url" in data:
+                    raise ValueError("Bake inputs require operation pbr_bake")
                 # Existing music and reference clients omit model.
                 model = data.get("model", "small-music")
                 if model == "small-sfx":

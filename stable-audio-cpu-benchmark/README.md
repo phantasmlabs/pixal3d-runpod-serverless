@@ -1,4 +1,4 @@
-# Stable Audio 3 Small-Music and Small-SFX CPU API
+# Shared CPU API for Stable Audio and Clay PBR baking
 
 Use the RunPod API key with `POST /v2/{endpoint_id}/run` to submit a generation
 job and `GET /v2/{endpoint_id}/status/{job_id}` to check its result. Completed
@@ -8,6 +8,21 @@ Both models use the same queue and storage credentials. Each worker downloads
 both sets of weights, then runs one job at a time. The existing music CPU
 endpoint can be upgraded in place. Build from the repository root using
 `docker build -f stable-audio-cpu-benchmark/Dockerfile .`.
+
+## Bake a Clay model (server only)
+
+Use the same queue with `input.operation` set to `pbr_bake`. Forward only the matching
+Clay handoff's `high_url`, `low_url` and `put_url`. Keep the download URL on the
+server. Set top-level `policy.executionTimeout` to 720000 ms for baking only.
+The caller limits concurrent bakes across the pool to one, keeps the original
+low mesh for recovery and polls the submitted job ID. Audio clients are unchanged.
+The response has `format: "glb"`, size, bake time and quality counters. Signed
+URLs must stay out of logs, client responses and saved test fixtures.
+
+The isolated baker vendors the required MIT-licensed subset of phantasmlabs/clay
+at 134f29d302ddcaf077cb9f0f4ce1898a4a07750f (see baker/LICENSE). It uses a
+credential-free subprocess, embedded textures up to 2048 square, an input
+triangle limit of 500,000 per mesh and a 680 s whole-process deadline.
 
 ## Generate a sound effect
 
