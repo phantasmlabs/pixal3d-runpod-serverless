@@ -57,7 +57,12 @@ def supabase_video_url(value):
         raise ValueError("video_url must be a signed BGS MP4 URL")
     address = urlsplit(value)
     key_pattern = r"/storage/v1/object/sign/asset-shed-flowhmr-inputs/flowhmr/input/[a-f0-9]{64}/[a-f0-9-]{36}/[a-f0-9]{64}\.mp4"
-    if (address.scheme != "https" or address.netloc != "bgs.phantominfra.com" or address.fragment
+    origins = os.getenv("FLOWHMR_SUPABASE_ORIGINS") or os.getenv("SUPABASE_PUBLIC_URL", "")
+    allowed = {origin.strip().rstrip("/").lower() for origin in origins.split(",") if origin.strip()}
+    if not allowed:
+        raise ValueError("Configure FLOWHMR_SUPABASE_ORIGINS for signed video downloads")
+    if (address.scheme != "https" or f"https://{address.netloc.lower()}" not in allowed or address.fragment
+            or address.username is not None or address.password is not None
             or not re.fullmatch(key_pattern, address.path) or not re.fullmatch(r"token=[A-Za-z0-9._-]+", address.query)
             or any(character.isspace() for character in value)):
         raise ValueError("video_url must be a signed BGS MP4 URL")
