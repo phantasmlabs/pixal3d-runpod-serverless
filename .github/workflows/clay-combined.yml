@@ -7,7 +7,7 @@ permissions:
   packages: write
 env:
   SOURCE: c7739001b59822862f6adc525e213d1bf6e4443d
-  IMAGE: ghcr.io/phantasmlabs/clay-trellis-serverless:combined-c7739001b598
+  IMAGE: ghcr.io/phantasmlabs/clay-trellis-runpod:combined-c7739001b598
 jobs:
   image:
     if: github.repository == 'phantasmlabs/pixal3d-runpod-serverless'
