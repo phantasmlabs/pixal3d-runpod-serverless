@@ -3,6 +3,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 python -m unittest discover -s tests
+python -m unittest discover -s hunyuan-video-worker
 
 # Match the shared CPU image's filenames. Keep the real Clay tree beside /app.
 stage=$(mktemp -d)

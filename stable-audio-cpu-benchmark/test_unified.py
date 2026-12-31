@@ -1,3 +1,4 @@
+from itertools import product
 import os
 import sys
 import unittest
@@ -56,6 +57,25 @@ class UnifiedAudio(unittest.TestCase):
             run.assert_not_called()
             self.assertFalse(self.worker.storage.mock_calls)
             self.weights.assert_not_called()
+
+    def test_invalid_text_never_starts_either_model(self):
+        with patch.object(handler.subprocess, "run") as run:
+            for model, prompt in product(("small-music", "small-sfx"), ("", " ", "a\x00b", "\ud800", "x"*2001)):
+                self.assertIn("error", self.dispatch(model=model, prompt=prompt))
+            self.weights.assert_not_called()
+            run.assert_not_called()
+            self.assertFalse(self.worker.storage.mock_calls)
+
+    def test_edit_intervals_must_span_a_latent_step(self):
+        for seconds in range(1, 121):
+            points = (-1, 0, .001, .04, .05, seconds - .01, seconds, seconds + .01)
+            for start, end in product(points, repeat=2):
+                data = {"reference_id": "b" * 64, "inpaint_range": [start, end]}
+                if 0 <= start < end <= seconds and round(start * 44100 / 4096) < round(end * 44100 / 4096):
+                    self.assertEqual(handler.reference_options(data, seconds), ("b" * 64, None, [start, end]))
+                else:
+                    with self.assertRaises(ValueError):
+                        handler.reference_options(data, seconds)
 
     def test_music_upload_compatibility(self):
         result = self.dispatch(operation="create_reference_upload", content_type="audio/wav", size_bytes=123)

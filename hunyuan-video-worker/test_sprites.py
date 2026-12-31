@@ -1,10 +1,11 @@
 import io
+from itertools import product
 import math
 import unittest
 
 from PIL import Image, ImageDraw
 
-from sprites import pack_sheet, parse_one_shot, process_frames, remove_background, repair_loop, retime_action
+from sprites import sample_frames, pack_sheet, parse_one_shot, process_frames, remove_background, repair_loop, retime_action
 
 
 def character_pose(phase):
@@ -16,6 +17,29 @@ def character_pose(phase):
     draw.rectangle((30, 25, 49, 47), fill="#a3aaca")
     draw.ellipse((30, 10, 49, 29), fill="#d6b180")
     return frame
+
+
+class TimingProperties(unittest.TestCase):
+    def test_every_supported_sampling_rate(self):
+        for length, fps, endpoint in product((33, 49, 73, 97, 121), range(6, 25), (False, True)):
+            sampled = sample_frames(range(length), fps, endpoint)
+            self.assertEqual(sampled[0], 0)
+            self.assertEqual(sampled, sorted(set(sampled)))
+            self.assertTrue(all(abs(t * 24 - f * fps) <= fps / 2 for t, f in enumerate(sampled)))
+
+    def test_action_conserves_phase_durations_and_pose_order(self):
+        names = ("startup_ms", "active_ms", "recovery_ms")
+        for count, durations in product(range(4, 65), product((30, 151, 2000), repeat=3)):
+            data = dict(zip(names, durations), source_frames=[0, 5, 15, 32])
+            action = parse_one_shot(data, 33, count)
+            poses, delays, _ = retime_action(range(33), 12, count, action)
+            self.assertEqual((len(poses), len(delays)), (count, count))
+            self.assertEqual(poses, sorted(poses))
+            self.assertEqual((poses[0], poses[-1]), (0, 32))
+            self.assertGreater(min(delays), 0)
+            for pose, elapsed in ((5, durations[0]), (15, sum(durations[:2]))):
+                self.assertEqual(sum(delays[:poses.index(pose)]), elapsed)
+            self.assertEqual(sum(delays), sum(durations))
 
 
 class LoopTests(unittest.TestCase):

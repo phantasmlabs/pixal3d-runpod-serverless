@@ -9,6 +9,9 @@ on:
       - 'stable-audio-sfx-cpu/**'
       - 'stable-audio-worker/handler.py'
       - 'scripts/test-workers.sh'
+      - 'hunyuan-video-worker/sprites.py'
+      - 'hunyuan-video-worker/test_sprites.py'
+      - 'tests/prove_worker_contracts.py'
       - '.dockerignore'
       - '.github/workflows/build-stable-audio-cpu-benchmark.yml'
   push:
@@ -36,7 +39,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install './clay-worker[dev,postprocess]'
+      - run: python -m pip install './clay-worker[dev,postprocess]' z3-solver==4.13.4.0
+      - run: python tests/prove_worker_contracts.py
       - run: cd clay-worker && ruff check src tests rp_bake_handler.py
       - run: scripts/test-workers.sh
 

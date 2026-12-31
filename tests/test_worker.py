@@ -104,19 +104,27 @@ class RunpodWorkerTests(unittest.TestCase):
             output.write_bytes(b"glTF")
             return {}, {"triangle_count": 10, "vertex_count": 6}
 
+        def upload(path, bucket):
+            return f"pixal3d/{path.name}", f"https://storage.example/{path.name}"
+
         with patch.object(worker, "_run_inference", side_effect=infer) as run, \
-             patch.object(worker, "_upload_glb", side_effect=[
-                 ("pixal3d/first.glb", "https://storage.example/first.glb"),
-                 ("pixal3d/second.glb", "https://storage.example/second.glb"),
-             ]), patch.dict(os.environ, {"PIXAL3D_OUTPUT_BUCKET": "results"}, clear=True):
-            result = worker.handler({"input": {
-                "image_base64": "aW1hZ2U=", "num_samples": 2, "seed": 2**64 - 1,
-            }})
-        self.assertEqual([call.kwargs["seed"] for call in run.call_args_list], [2**64 - 1, 0])
-        self.assertEqual([asset["filename"] for asset in result["assets"]], ["output-1.glb", "output-2.glb"])
-        self.assertEqual([asset["glb_url"] for asset in result["assets"]],
-                         ["https://storage.example/first.glb", "https://storage.example/second.glb"])
-        self.assertEqual([asset["r2_key"] for asset in result["assets"]], ["pixal3d/first.glb", "pixal3d/second.glb"])
+             patch.object(worker, "_upload_glb", side_effect=upload), \
+             patch.dict(os.environ, {"PIXAL3D_OUTPUT_BUCKET": "results"}, clear=True), redirect_stdout(io.StringIO()):
+            for count in (2, 3, 4):
+                for seed in (-(2**63), -1, 0, 42, 2**64 - 3, 2**64 - 2, 2**64 - 1):
+                    run.reset_mock()
+                    result = worker.handler({"input": {
+                        "image_base64": "aW1hZ2U=", "num_samples": count, "seed": seed,
+                    }})
+                    seeds = [call.kwargs["seed"] for call in run.call_args_list]
+                    expected = [(seed + i) % 2**64 for i in range(count)]
+                    self.assertEqual([x % 2**64 for x in seeds], expected)
+                    self.assertEqual([a["seed"] for a in result["assets"]], seeds)
+                    for i, asset in enumerate(result["assets"], 1):
+                        name = f"output-{i}.glb"
+                        self.assertEqual(asset["filename"], name)
+                        self.assertEqual(asset["glb_url"], f"https://storage.example/{name}")
+                        self.assertEqual(asset["r2_key"], f"pixal3d/{name}")
 
     def test_oversized_glb_can_be_uploaded(self):
         def infer(source, output, **kwargs):
