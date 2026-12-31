@@ -1,0 +1,7 @@
+*
+!src/
+!patches/
+!rp_*.py
+!LICENSE
+**/__pycache__
+**/*.pyc

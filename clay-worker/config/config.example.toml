@@ -1,0 +1,36 @@
+# OpenX Clay — example configuration. Copy to config/config.toml and edit.
+
+# Where 3D generation runs. The orchestrator calls this backend over one HTTP
+# contract (/generate/image-to-3d|text-to-3d, /texture, /remesh, /health).
+[gpu_backend]
+provider = "modal"          # modal | runpod | self-hosted
+url = ""                    # deployed backend base URL, e.g. https://you--clay-gpu.modal.run
+api_key = ""
+
+# 3D model provider (swappable). TRELLIS-2 is the MIT primary.
+# Model providers by category (swappable). Shape is the default `generate` model;
+# material/texture power generate_material / texture_asset (GPU-gated).
+[providers]
+model = "trellis2"              # shape:    trellis2 | hunyuan3d | hi3dgen
+material = "stablematerials"    # material: stablematerials | matfuse
+texture = "paint3d"            # texture:  paint3d | syncmvd | texture
+
+# Game-ready post-processing defaults (CPU; needs the `postprocess` extra).
+[postprocess]
+target_tris = 60000         # decimate/remesh to this triangle budget
+unwrap_uvs = true           # re-unwrap UVs (xatlas) for clean texture space
+format = "glb"              # glb | obj | fbx (fbx needs a Blender/assimp path)
+pbr = true                  # keep/pack PBR maps (base color, normal, roughness…)
+
+# `clay deploy` defaults — deploy the GPU backend as a named instance.
+[deploy]
+provider = "modal"          # modal (automated) | aws | gcp (scaffolded)
+name = "clay-gpu-backend"
+gpu = "A100-80GB"
+scaledown_window = 300
+
+# Headless Blender — Clay's mesh-processing engine (FBX export, rigging, retopo,
+# baking). Leave empty to auto-detect via CLAY_BLENDER / BLENDER_PATH / PATH.
+# Blender-backed tools fail visibly when none is found.
+[blender]
+path = ""                   # e.g. /opt/blender-4.2/blender
