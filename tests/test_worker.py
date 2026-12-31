@@ -106,7 +106,8 @@ class RunpodWorkerTests(unittest.TestCase):
 
         with patch.object(worker, "_run_inference", side_effect=infer) as run, \
              patch.object(worker, "_upload_glb", side_effect=[
-                 "https://storage.example/first.glb", "https://storage.example/second.glb",
+                 ("pixal3d/first.glb", "https://storage.example/first.glb"),
+                 ("pixal3d/second.glb", "https://storage.example/second.glb"),
              ]), patch.dict(os.environ, {"PIXAL3D_OUTPUT_BUCKET": "results"}, clear=True):
             result = worker.handler({"input": {
                 "image_base64": "aW1hZ2U=", "num_samples": 2, "seed": 2**64 - 1,
@@ -115,6 +116,7 @@ class RunpodWorkerTests(unittest.TestCase):
         self.assertEqual([asset["filename"] for asset in result["assets"]], ["output-1.glb", "output-2.glb"])
         self.assertEqual([asset["glb_url"] for asset in result["assets"]],
                          ["https://storage.example/first.glb", "https://storage.example/second.glb"])
+        self.assertEqual([asset["r2_key"] for asset in result["assets"]], ["pixal3d/first.glb", "pixal3d/second.glb"])
 
     def test_oversized_glb_can_be_uploaded(self):
         def infer(source, output, **kwargs):
@@ -123,7 +125,7 @@ class RunpodWorkerTests(unittest.TestCase):
             return {"inference_seconds": 1}, {"triangle_count": 200, "vertex_count": 150}
 
         download = Mock(side_effect=lambda *args, **kwargs: io.BytesIO(b"source"))
-        upload = Mock(return_value="https://storage.example/model.glb")
+        upload = Mock(return_value=("pixal3d/model.glb", "https://storage.example/model.glb"))
         inputs = {"image_url": "https://example.com/input.png"}
         with patch.object(worker, "urlopen", download), patch.object(worker, "_upload_glb", upload), \
              patch.object(worker, "_run_inference", side_effect=infer), \
@@ -137,14 +139,14 @@ class RunpodWorkerTests(unittest.TestCase):
                 upload.assert_not_called()
                 for output_format in ("auto", "url"):
                     result = worker.handler({"input": {**inputs, "output_format": output_format}})
-                    self.assertEqual(result["glb_url"], upload.return_value)
+                    self.assertEqual((result["r2_key"], result["glb_url"]), upload.return_value)
                     self.assertEqual(result["size_bytes"], 9)
                     self.assertIn("upload_seconds", result["timing"])
                 result = worker.handler({"input": inputs})
         self.assertEqual(upload.call_count, 3)
         self.assertEqual(upload.call_args.args[1], "results")
         self.assertFalse(upload.call_args.args[0].exists())
-        self.assertEqual(result["glb_url"], upload.return_value)
+        self.assertEqual((result["r2_key"], result["glb_url"]), upload.return_value)
         self.assertEqual(result["triangle_count"], 200)
 
     def test_auto_keeps_small_glb_inline_when_bucket_is_configured(self):
@@ -158,6 +160,21 @@ class RunpodWorkerTests(unittest.TestCase):
             result = worker.handler({"input": {"image_base64": "aW1hZ2U="}})
         self.assertEqual(base64.b64decode(result["glb_base64"]), b"glTF")
         upload.assert_not_called()
+
+    def test_auto_stores_glb_above_rigging_inline_limit(self):
+        def infer(_source, output, **_kwargs):
+            output.write_bytes(b"glTF more data")
+            return {}, {"triangle_count": 10, "vertex_count": 6}
+
+        key = "pixal3d/" + "a" * 32 + ".glb"
+        url = "https://storage.example/" + key
+        with patch.object(worker, "_run_inference", side_effect=infer), \
+             patch.object(worker, "_upload_glb", return_value=(key, url)), \
+             patch.object(worker, "MAX_RIG_INLINE_GLB_BYTES", 4), \
+             patch.dict(os.environ, {"PIXAL3D_OUTPUT_BUCKET": "results"}, clear=True):
+            result = worker.handler({"input": {"image_base64": "aW1hZ2U="}})
+        self.assertEqual((result["r2_key"], result["glb_url"]), (key, url))
+        self.assertNotIn("glb_base64", result)
 
     def test_invalid_jobs_do_not_start_inference(self):
         invalid = [

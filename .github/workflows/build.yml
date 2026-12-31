@@ -27,6 +27,8 @@ jobs:
       - run: python -m unittest discover -s tests
 
   build:
+    # Only the original deployment repository publishes images automatically.
+    if: github.event_name == 'workflow_dispatch' || github.repository == 'Phantomxm2021/pixal3d-runpod-serverless'
     name: Build and push GHCR image
     needs: test
     runs-on: ubuntu-22.04

@@ -23,6 +23,7 @@ LOGGER = logging.getLogger(__name__)
 MAX_IMAGE_BYTES = 20_000_000
 # Leave room for base64 expansion and the JSON envelope inside /run's 10 MB limit.
 MAX_INLINE_GLB_BYTES = 7_000_000
+MAX_RIG_INLINE_GLB_BYTES = 4 * 1024**2
 
 
 def _download_image(url: str, output: Path) -> None:
@@ -52,14 +53,14 @@ def _decode_image(data: str, output: Path) -> None:
     output.write_bytes(decoded)
 
 
-def _upload_glb(path: Path, bucket: str) -> str:
+def _upload_glb(path: Path, bucket: str) -> tuple[str, str]:
     client = storage_client()
     key = f"pixal3d/{uuid.uuid4().hex}.glb"
     client.upload_file(str(path), bucket, key, ExtraArgs={
         "ContentType": GLB_MIME_TYPE,
         "Metadata": {"model-format": MODEL_FORMAT, "model-revision": REVISION},
     })
-    return download_url(client, bucket, key)
+    return key, download_url(client, bucket, key)
 
 
 def _run_inference(
@@ -82,9 +83,9 @@ def _run_inference(
 def _deliver_asset(path: Path, result: dict, output_format: str, bucket: str | None) -> dict:
     size = result["size_bytes"]
     started = time.monotonic()
-    if output_format == "url" or (output_format == "auto" and size > MAX_INLINE_GLB_BYTES and bucket):
+    if output_format == "url" or (output_format == "auto" and bucket and size > min(MAX_INLINE_GLB_BYTES, MAX_RIG_INLINE_GLB_BYTES)):
         try:
-            result["glb_url"] = _upload_glb(path, bucket)
+            result["r2_key"], result["glb_url"] = _upload_glb(path, bucket)
         except Exception:
             LOGGER.exception("GLB upload failed")
             return {"error": "GLB upload failed. Check the worker's S3 configuration and logs."}
