@@ -15,21 +15,53 @@ def _boundary_components(edges, vertex_count):
     count = 0
     while neighbors:
         count += 1
-        pending = [next(iter(neighbors))]
+        # popitem consumes each dictionary slot once, including deleted slots.
+        # Restarting an iterator per island scans the same tombstones repeatedly.
+        _, pending = neighbors.popitem()
         while pending:
             pending.extend(neighbors.pop(pending.pop(), ()))
     return count, junctions
 
 
+def _edge_stats(topology, vertex_count):
+    if not topology.size:
+        return 0, 0, 0, 0, 0
+    # Unindexed triangle soup has three boundary edges and one loop per face.
+    # Bound the histogram by the input size even for sparse UV mappings.
+    if vertex_count == topology.size and np.bincount(topology.ravel()).max() == 1:
+        return topology.size, len(topology), 0, 0, 0
+    # An edge key stores the undirected pair and a winding bit. This keeps the
+    # largest intermediate array to three integers per face on high meshes.
+    keys = np.empty((3, len(topology)), dtype=np.uint64)
+    for i in range(3):
+        a, b = topology[:, i], topology[:, (i + 1) % 3]
+        edge = np.minimum(a, b).astype(np.uint64) * vertex_count + np.maximum(a, b)
+        keys[i] = edge * 2 + (a < b)
+    keys = keys.ravel()
+    keys.sort()
+    # Runs of the same undirected edge are already consecutive.
+    edges = keys >> 1
+    first = np.flatnonzero(np.r_[True, edges[1:] != edges[:-1]])
+    incidence = np.diff(first, append=len(keys))
+    pairs = first[incidence == 2]
+    boundary = edges[first[incidence == 1]]
+    loops, junctions = _boundary_components(boundary, vertex_count)
+    return (len(boundary), loops, junctions, int(np.count_nonzero(incidence > 2)),
+            int(np.count_nonzero(keys[pairs] == keys[pairs + 1])))
+
+
 def inspect_mesh(vertices, faces, *, uv=None, vertex_map=None):
     """Inspect actual triangles. A UV split uses its original topology vertex IDs."""
     vertices, faces = np.asarray(vertices), np.asarray(faces)
-    if (vertices.ndim != 2 or vertices.shape[1] != 3 or len(vertices) == 0
+    if (vertices.ndim != 2 or vertices.shape[1] != 3 or not 0 < len(vertices) <= 2**31
             or faces.ndim != 2 or faces.shape[1] != 3 or len(faces) == 0
             or faces.dtype.kind not in "iu" or faces.min() < 0 or faces.max() >= len(vertices)
             or not np.isfinite(vertices).all()):
         raise ValueError("Expected finite vertices and valid, nonempty triangle indices")
 
+    # Signed differences and cross products must not wrap in integer inputs.
+    if vertices.dtype.kind in "iu" or vertices.dtype == np.float16:
+        vertices = vertices.astype(np.float64)
     a, b, c = (vertices[faces[:, i]] for i in range(3))
     area = np.cross(b - a, c - a)
     valid = np.any(area != 0, axis=1)
@@ -48,29 +80,17 @@ def inspect_mesh(vertices, faces, *, uv=None, vertex_map=None):
         vertex_count = len(vertices)
 
     topology = topology.astype(np.uint32, copy=False)
-    # An edge key stores the undirected pair and a winding bit. This keeps the
-    # largest intermediate array to three integers per face on high meshes.
-    keys = np.empty((3, len(topology)), dtype=np.uint64)
-    for i in range(3):
-        a, b = topology[:, i], topology[:, (i + 1) % 3]
-        edge = np.minimum(a, b).astype(np.uint64) * vertex_count + np.maximum(a, b)
-        keys[i] = edge * 2 + (a < b)
-    keys = keys.ravel()
-    keys.sort()
-    edges, first, incidence = np.unique(keys >> 1, return_index=True, return_counts=True)
-    pairs = first[incidence == 2]
-    boundary = edges[incidence == 1]
-    loops, junctions = _boundary_components(boundary, vertex_count)
+    boundary, loops, junctions, nonmanifold, conflicts = _edge_stats(topology, vertex_count)
     report = {
         "vertices": len(vertices),
         "triangles": len(faces),
         "surface_area": surface_area,
         "degenerate_faces": int(len(faces) - np.count_nonzero(valid)),
-        "boundary_edges": len(boundary),
+        "boundary_edges": boundary,
         "boundary_components": loops,
         "boundary_junctions": junctions,
-        "nonmanifold_edges": int(np.count_nonzero(incidence > 2)),
-        "winding_conflicts": int(np.count_nonzero(keys[pairs] == keys[pairs + 1])),
+        "nonmanifold_edges": nonmanifold,
+        "winding_conflicts": conflicts,
     }
     if uv is not None:
         uv = np.asarray(uv)
