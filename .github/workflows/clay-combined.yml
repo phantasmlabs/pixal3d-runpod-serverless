@@ -24,6 +24,12 @@ jobs:
           git diff --exit-code
           git archive "$SOURCE:clay-worker" > "$RUNNER_TEMP/clay.tar"
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost /usr/local/share/powershell /opt/hostedtoolcache/CodeQL /usr/local/.ghcup
+          # Provide extra headroom for nvcc on the temporary hosted runner.
+          sudo fallocate -l 12G /clay-swap
+          swap=/clay-swap
+          sudo chmod 600 "$swap"
+          sudo mkswap "$swap"
+          sudo swapon "$swap"
           df -h /
           free -h
       - uses: docker/setup-buildx-action@v3
