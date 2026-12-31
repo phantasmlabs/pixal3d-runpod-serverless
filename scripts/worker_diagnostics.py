@@ -28,13 +28,16 @@ def memory_stage(name: str) -> None:
 def _read(path: Path) -> str:
     try:
         return path.read_text()
-    except OSError:
+    except (OSError, UnicodeError):
         return ""
 
 
 def _memory_cgroup(proc: Path, cgroup: Path) -> tuple[Path, int] | None:
     for entry in _read(proc / "self/cgroup").splitlines():
-        _, controllers, member = entry.split(":", 2)
+        fields = entry.split(":", 2)
+        if len(fields) != 3:
+            continue
+        _, controllers, member = fields
         member = member.lstrip("/")
         if not controllers:
             root, version, marker = cgroup, 2, "memory.current"
@@ -48,6 +51,11 @@ def _memory_cgroup(proc: Path, cgroup: Path) -> tuple[Path, int] | None:
     return None
 
 
+def _counter(value: str) -> bool:
+    # Linux memory counters fit in at most 20 decimal digits.
+    return len(value) <= 20 and value.isascii() and value.isdecimal()
+
+
 def _cgroup_memory(group: tuple[Path, int] | None) -> dict:
     if group is None:
         return {}
@@ -59,14 +67,14 @@ def _cgroup_memory(group: tuple[Path, int] | None) -> dict:
     values = {"cgroup_version": version}
     for name, filename in (("current_bytes", usage), ("peak_bytes", peak), ("limit_bytes", limit)):
         value = _read(folder / filename).strip()
-        if value.isdigit():
+        if _counter(value):
             number = int(value)
             values[name] = "max" if name == "limit_bytes" and number >= 2**60 else number
         elif value == "max":
             values[name] = value
     for line in _read(folder / events).splitlines():
         fields = line.split()
-        if len(fields) == 2 and fields[0] in {"oom", "oom_kill", "oom_group_kill", "under_oom"} and fields[1].isdigit():
+        if len(fields) == 2 and fields[0] in {"oom", "oom_kill", "oom_group_kill", "under_oom"} and _counter(fields[1]):
             values[fields[0]] = int(fields[1])
     return values
 
@@ -76,7 +84,7 @@ def _sample(pid: int, group: tuple[Path, int] | None, proc: Path) -> dict:
     for line in _read(proc / str(pid) / "status").splitlines():
         key, _, value = line.partition(":")
         fields = value.split()
-        if key in {"VmRSS", "VmHWM"} and fields and fields[0].isdigit():
+        if key in {"VmRSS", "VmHWM"} and fields and _counter(fields[0]):
             values["rss_kib" if key == "VmRSS" else "rss_peak_kib"] = int(fields[0])
     return values
 

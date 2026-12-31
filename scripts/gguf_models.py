@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -54,16 +53,8 @@ def _complete(path: Path, size: int) -> bool:
 
 def _download(root: Path, item: tuple[str, tuple[str, int, str | None]]) -> None:
     name, (source, size, digest) = item
-    path = root / name
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".download-", delete=False) as file:
-        temporary = Path(file.name)
-    try:
-        print(f"[gguf cache] Downloading {source} ({size} bytes)", flush=True)
-        _stream_file(f"https://huggingface.co/{REPOSITORY}/resolve/{REVISION}/{source}", temporary, size=size, sha256=digest)
-        temporary.replace(path)
-    finally:
-        temporary.unlink(missing_ok=True)
+    _stream_file(f"https://huggingface.co/{REPOSITORY}/resolve/{REVISION}/{source}",
+                 root / name, size=size, sha256=digest)
 
 
 def gguf_snapshot() -> tuple[Path, dict]:

@@ -48,9 +48,12 @@ class GlobalModelTests(unittest.TestCase):
             path = Path(directory) / "model.safetensors"
             with self.assertRaisesRegex(RuntimeError, "Incomplete download"):
                 _stream_file("https://example.org/model", path, size=4)
+            self.assertFalse(path.exists())
             self.assertEqual(_stream_file("https://example.org/model", path, size=3), 3)
             self.assertFalse(path.is_symlink())
-            get.assert_called_once()
+            self.assertEqual(path.read_bytes(), b"abc")
+            self.assertEqual(_stream_file("https://example.org/model", path, size=3), 3)
+            self.assertEqual(get.call_count, 2)
 
     def test_manifest_requires_every_file_and_exact_sizes(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -17,14 +17,23 @@ def glb_stats(path: Path) -> dict[str, int]:
         document = json.loads(file.read(json_size))
 
     accessors = document["accessors"]
+
+    def count(index):
+        if type(index) is not int or not 0 <= index < len(accessors):
+            raise ValueError("Invalid accessor index in the exported GLB.")
+        value = accessors[index]["count"]
+        if type(value) is not int or value <= 0:
+            raise ValueError("Invalid accessor count in the exported GLB.")
+        return value
+
     triangles = vertices = 0
     for mesh in document["meshes"]:
         for primitive in mesh["primitives"]:
             if primitive.get("mode", 4) != 4:
                 raise ValueError("Expected triangle primitives in the exported GLB.")
             position = primitive["attributes"]["POSITION"]
-            vertices += accessors[position]["count"]
-            index_count = accessors[primitive.get("indices", position)]["count"]
+            vertices += count(position)
+            index_count = count(primitive.get("indices", position))
             if index_count % 3:
                 raise ValueError("Invalid triangle index count in the exported GLB.")
             triangles += index_count // 3

@@ -30,6 +30,7 @@ class GGUFCacheTests(unittest.TestCase):
              patch.object(gguf_models, "_artifacts", return_value=assets), \
              patch.object(gguf_models, "_stream_file") as stream:
             def download(url, destination, **kwargs):
+                destination.parent.mkdir(parents=True, exist_ok=True)
                 destination.write_bytes(data if url.endswith("pipeline.json") else b"gguf")
             stream.side_effect = download
             snapshot, actual = gguf_models.gguf_snapshot()

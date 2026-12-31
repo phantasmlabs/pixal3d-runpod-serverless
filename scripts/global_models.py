@@ -57,29 +57,34 @@ def _stream_file(
 ) -> int:
     import requests
 
-    if sha256 is None and size is not None and destination.is_file() and destination.stat().st_size == size:
+    if sha256 is None and size is not None and size > 0 and destination.is_file() and destination.stat().st_size == size:
         return size
     destination.parent.mkdir(parents=True, exist_ok=True)
     print(f"[prefill] downloading {destination.name}", flush=True)
     written = 0
     digest = hashlib.sha256() if sha256 is not None else None
-    try:
-        with requests.get(url, headers=headers, stream=True, timeout=(15, 60)) as response:
-            if not response.ok:
-                raise RuntimeError(f"Cannot download {destination.name}: HTTP {response.status_code}")
-            if size is None and response.headers.get("Content-Length"):
-                size = int(response.headers["Content-Length"])
-            with destination.open("wb") as output:
-                for chunk in response.iter_content(chunk_size=1024 * 1024):
-                    written += output.write(chunk)
-                    if digest is not None:
-                        digest.update(chunk)
-    except requests.RequestException:
-        raise RuntimeError(f"Download interrupted for {destination.name}") from None
-    if not written or (size is not None and written != size):
-        raise RuntimeError(f"Incomplete download for {destination.name}: {written} bytes")
-    if digest is not None and digest.hexdigest() != sha256:
-        raise RuntimeError(f"Unexpected SHA-256 for {destination.name}")
+    # Stage on the destination volume. Readers see only the previous file or
+    # the complete replacement, even when a stream fails after its last byte.
+    with tempfile.TemporaryDirectory(dir=destination.parent, prefix=".download-") as staging:
+        temporary = Path(staging) / destination.name
+        try:
+            with requests.get(url, headers=headers, stream=True, timeout=(15, 60)) as response:
+                if not response.ok:
+                    raise RuntimeError(f"Cannot download {destination.name}: HTTP {response.status_code}")
+                if size is None and response.headers.get("Content-Length"):
+                    size = int(response.headers["Content-Length"])
+                with temporary.open("wb") as output:
+                    for chunk in response.iter_content(chunk_size=1024 * 1024):
+                        written += output.write(chunk)
+                        if digest is not None:
+                            digest.update(chunk)
+        except requests.RequestException:
+            raise RuntimeError(f"Download interrupted for {destination.name}") from None
+        if not written or (size is not None and written != size):
+            raise RuntimeError(f"Incomplete download for {destination.name}: {written} bytes")
+        if digest is not None and digest.hexdigest() != sha256:
+            raise RuntimeError(f"Unexpected SHA-256 for {destination.name}")
+        temporary.replace(destination)
     return written
 
 

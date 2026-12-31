@@ -15,6 +15,11 @@ def parse_input(data, job_key):
     if not isinstance(prompt, str) or not 1 <= len(prompt.strip()) <= 2000:
         raise ValueError("prompt must contain 1 to 2000 characters")
 
+    prompt = prompt.strip()
+    if "\x00" in prompt:
+        raise ValueError("Invalid prompt")
+    prompt.encode("utf-8")
+
     seconds = data.get("seconds", 60)
     if type(seconds) is not int or not 1 <= seconds <= 120:
         raise ValueError("seconds must be an integer from 1 to 120")
@@ -23,7 +28,7 @@ def parse_input(data, job_key):
     if type(seed) is not int or not 0 <= seed < 2**32:
         raise ValueError("seed must be an unsigned 32-bit integer")
 
-    return prompt.strip(), seconds, seed
+    return prompt, seconds, seed
 
 
 def parse_gpu_input(data, job_key):
