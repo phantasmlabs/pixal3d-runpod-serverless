@@ -381,6 +381,10 @@ def _load_trellis2():
             keep_pbr_source = False
             quality_stages = None
 
+            @property
+            def retain_source_mesh(self):
+                return self.save_high or self.target_tris is None
+
             def _inspect_mesh(self, stage, vertices, faces):
                 from clay.mesh_quality import inspect_mesh
 
@@ -396,6 +400,10 @@ def _load_trellis2():
             def _gpu_phase(self, mesh, resolution, divisor, timings):
                 from sprint3d.mesh import bake
 
+                if self.target_tris is None and self.keep_pbr_source and len(mesh.faces) > 500_000:
+                    raise ValueError(
+                        "Shared bake exceeds 500k faces. Enable auto_decimate or disable pbr_bake."
+                    )
                 return bake.geometry_gpu_phase(
                     mesh.vertices, mesh.faces, int(resolution), self.target_tris, self.texture_size,
                     mesh_module=self.mesh_module, bvh_cls=self.bvh_cls, remesh_divisor=divisor,
@@ -416,6 +424,30 @@ def _load_trellis2():
                     self.bake_source_tris, make_mesh=self.mesh_module.CuMesh,
                     simplify=partial(simplify, fast="fast_gpu_simplify" in self.levers),
                 )
+                if self.save_high and self.target_tris is not None:
+                    from sprint3d.mesh import bake
+
+                    # Reuse the decoded volume and original surface, never run the model twice.
+                    high_dir = out_dir / "high"
+                    high_dir.mkdir()
+                    timings = {}
+                    high = bake.geometry_gpu_phase(
+                        gpu_ctx["vertices"], gpu_ctx["faces"], int(gpu_ctx["grid_size"][0]),
+                        None, self.texture_size, mesh_module=self.mesh_module, bvh_cls=self.bvh_cls,
+                        remesh_divisor=1, fast_simplify=False, gpu_charts=True, timings=timings,
+                        preserve_open=True,
+                    )
+                    high_uv = bake.geometry_uv_phase(high, timings)
+                    with stages.stage("high_model"):
+                        super()._bake_and_write(
+                            type(stages)(), high, high_uv, attr_volume, coords, attr_layout,
+                            high_dir, {"mesh_timings": timings},
+                        )
+                    del high, high_uv
+                    high_path = high_dir / "model.glb"
+                    if high_path.stat().st_size > 64 * 1024**2:
+                        raise ValueError("High model exceeds the 64 MiB delivery limit")
+                    require_pbr(high_path.read_bytes())
                 if self.quality_stages is None:
                     super()._bake_and_write(
                         stages, gpu_ctx, uv, attr_volume, coords, attr_layout, out_dir, stats,
@@ -568,6 +600,7 @@ def _trellis2_image(request, output):
         image.write_bytes(base64.b64decode(request["image"]))
         references = []
     method.target_tris = request["target"]
+    method.save_high = request.get("save_high", False)
     method.generation_seed = request["seed"]
     method.game_ready_topology = request.get("game_ready")
     default_texture_size = 2048 if method.game_ready_topology else int(

@@ -266,3 +266,68 @@ def test_multidiffusion_combines_guided_predictions_and_restores_after_failure()
             predict(None, 17, 0.5, (1, 99), guidance_strength=2)
     assert all("_inference_model" not in vars(getattr(pipe, name)) for name in names)
     assert pipe.get_cond([1], 512) == {"cond": 1}
+
+
+@pytest.mark.parametrize("auto_decimate", [True, False])
+@pytest.mark.parametrize("pbr_bake", [True, False])
+@pytest.mark.parametrize("save_high", [True, False])
+def test_mesh_controls(monkeypatch, photo, auto_decimate, pbr_bake, save_high):
+    from pathlib import Path
+
+    pytest.importorskip("botocore")
+    monkeypatch.setenv("CLAY_IMAGE_BACKEND", "sprint3d")
+    monkeypatch.setenv("CLAY_OUTPUT_BUCKET", "test-bucket")
+    monkeypatch.setenv("CLAY_OUTPUT_ENDPOINT_URL", "https://example.com")
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "fake")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "fake")
+    uploads = {}
+
+    def exchange(backend, request, timeout):
+        assert request["target"] == (30000 if auto_decimate else None)
+        assert request.get("save_high", False) is save_high
+        assert request["pbr_bake"] is pbr_bake
+        output = Path(request["output"])
+        output.write_bytes(b"glTF main")
+        if save_high and auto_decimate:
+            (output.parent / "high").mkdir()
+            (output.parent / "high/model.glb").write_bytes(b"glTF textured high")
+        if pbr_bake:
+            output.with_name("bake-source.glb").write_bytes(b"glTF geometry")
+        return {"triangles": 1234, "metrics": {}}
+
+    client = SimpleNamespace(
+        put_object=lambda **kw: uploads.update({kw["Key"]: kw["Body"]}),
+        generate_presigned_url=lambda op, **kw: kw["Params"]["Key"],
+    )
+    monkeypatch.setattr(rp_process, "_exchange", exchange)
+    monkeypatch.setattr(rp_handler, "_storage_client", lambda endpoint: client)
+    result = rp_handler.handler({"id": "test", "input": {
+        "image_b64": photo, "auto_decimate": auto_decimate,
+        "pbr_bake": pbr_bake, "save_high": save_high,
+    }})
+    assert result.get("auto_decimate", True) is auto_decimate
+    assert ("high_model" in result) is save_high
+    assert ("pbr_bake" in result) is pbr_bake
+    if save_high:
+        key = result["high_model"]["object_key"]
+        assert key != result["object_key"] and "bake-inputs" not in key
+        assert uploads[key] == (b"glTF textured high" if auto_decimate else b"glTF main")
+    if pbr_bake:
+        assert uploads[result["pbr_bake"]["high_url"]] == b"glTF geometry"
+    else:
+        assert uploads[result["glb_url"]] == b"glTF main"
+
+
+@pytest.mark.parametrize("field", ["auto_decimate", "save_high", "pbr_bake"])
+def test_mesh_controls_reject_strings(monkeypatch, photo, field):
+    monkeypatch.setenv("CLAY_IMAGE_BACKEND", "sprint3d")
+    monkeypatch.delenv("CLAY_OUTPUT_BUCKET", raising=False)
+    result = rp_handler.handler({"input": {"image_b64": photo, field: "false"}})
+    assert field in result["error"]
+
+
+def test_inline_cannot_silently_drop_high_model(monkeypatch, photo):
+    monkeypatch.setenv("CLAY_IMAGE_BACKEND", "sprint3d")
+    monkeypatch.delenv("CLAY_OUTPUT_BUCKET", raising=False)
+    result = rp_handler.handler({"input": {"image_b64": photo, "save_high": True}})
+    assert "save_high" in result["error"]

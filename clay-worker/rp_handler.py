@@ -80,7 +80,7 @@ def _storage_client(endpoint_url):
     )
 
 
-def _upload_glb(mesh, bucket, endpoint_url, job_id, source=None, archive_dir=None):
+def _upload_glb(mesh, bucket, endpoint_url, job_id, source=None, archive_dir=None, high=None):
     client = _storage_client(endpoint_url)
     asset_uuid = uuid.uuid5(uuid.NAMESPACE_URL, f"clay-runpod:{job_id}") if job_id else uuid.uuid4()
     object_key = f"clay/{asset_uuid.hex}.glb"
@@ -95,6 +95,12 @@ def _upload_glb(mesh, bucket, endpoint_url, job_id, source=None, archive_dir=Non
     result = {"asset_id": asset_uuid.hex}
     if mesh is not None:
         result["object_key"] = object_key
+    if high is not None:
+        # A user-owned download, separate from temporary CPU bake inputs.
+        key = f"clay/{uuid.uuid5(asset_uuid, 'high').hex}.glb"
+        put(key, high)
+        result["high_model"] = {"object_key": key, "glb_url": signed("get_object", key),
+                                "size_bytes": len(high), "format": "glb"}
     report = None
     if archive_dir is not None:
         report = (Path(archive_dir) / "quality-v1.json").read_bytes()
@@ -150,6 +156,8 @@ def handler(job):
     target = inputs.get("target_tris", inputs.get("target_triangles", 30000))
     seed = inputs.get("seed", 42)
     output_format = inputs.get("output_format", "auto")
+    decimate = inputs.get("auto_decimate", True)
+    save_high = inputs.get("save_high", False)
     pbr_bake = inputs.get("pbr_bake", False)
     bake_source_tris = inputs.get("bake_source_tris")
     keep_models_on_gpu = inputs.get("keep_models_on_gpu")
@@ -177,6 +185,14 @@ def handler(job):
             views is None or inputs["multi_view_mode"] not in ("stochastic", "multidiffusion")
         ):
             raise ValueError("multi_view_mode requires views_b64 and either stochastic or multidiffusion")
+        if type(decimate) is not bool or type(save_high) is not bool:
+            raise ValueError("auto_decimate and save_high must be booleans")
+        if (not decimate or save_high) and (
+            prompt is not None or not sprint3d or game_ready is not None
+        ):
+            raise ValueError("Mesh controls require standard TRELLIS.2 image generation")
+        if save_high and not upload:
+            raise ValueError("save_high requires URL output and object storage")
         if type(pbr_bake) is not bool:
             raise ValueError("pbr_bake must be a boolean")
         if pbr_bake and (prompt is not None or not upload or not sprint3d):
@@ -216,10 +232,17 @@ def handler(job):
     if mode == "text" and os.environ.get("CLAY_TRELLIS2_IMAGE_ONLY") == "1":
         return {"error": "This Clay endpoint accepts image requests"}
 
-    workspace = tempfile.TemporaryDirectory(prefix="clay-source-") if game_ready else nullcontext()
+    workspace = (
+        tempfile.TemporaryDirectory(prefix="clay-source-")
+        if game_ready or save_high else nullcontext()
+    )
     with workspace as archive_dir:
         source = None
-        archive_options = {"game_ready": game_ready, "archive_dir": archive_dir} if game_ready else {}
+        archive_options = {"archive_dir": archive_dir} if archive_dir else {}
+        if game_ready:
+            archive_options["game_ready"] = game_ready
+        if save_high:
+            archive_options["save_high"] = True
         if sprint3d:
             from rp_process import generate
 
@@ -232,7 +255,8 @@ def handler(job):
             if keep_models_on_gpu is not None:
                 options["keep_models_on_gpu"] = keep_models_on_gpu
             mesh, triangles, metrics, source = generate(
-                backend, mode, image=image, prompt=prompt, target=target, seed=seed,
+                backend, mode, image=image, prompt=prompt, seed=seed,
+                target=target if decimate else None,
                 pbr_bake=pbr_bake, views=views, **options, **archive_options,
             )
             if pbr_bake and not source:
@@ -254,8 +278,21 @@ def handler(job):
 
             try:
                 started = time.perf_counter()
-                options = {"archive_dir": archive_dir} if archive_dir else {}
-                result.update(_upload_glb(mesh, bucket, endpoint_url, job.get("id"), source=source, **options))
+                options = {"archive_dir": archive_dir} if game_ready else {}
+                if not decimate:
+                    if len(mesh) > 64 * 1024**2 or (pbr_bake and triangles > 500_000):
+                        return {"error": "Full mesh too large. Enable auto_decimate."}
+                    result["auto_decimate"] = False
+                if save_high:
+                    high = mesh
+                    if decimate:
+                        high = (Path(archive_dir) / "high" / "model.glb").read_bytes()
+                    if not high.startswith(b"glTF") or len(high) > 64 * 1024**2:
+                        return {"error": "Invalid high mesh or larger than 64 MiB"}
+                    options["high"] = high
+                result.update(_upload_glb(
+                    mesh, bucket, endpoint_url, job.get("id"), source=source, **options,
+                ))
                 if metrics:
                     metrics["r2_upload_s"] = round(time.perf_counter() - started, 3)
             except ClientError as exc:

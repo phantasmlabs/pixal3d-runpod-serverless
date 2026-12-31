@@ -250,6 +250,24 @@ time. The first residency request includes a weight transfer. Subsequent
 requests in the same mode reuse that placement until the process stops or the
 mode changes.
 
+#### Image mesh controls
+
+The Asset Shed API defaults to `auto_decimate: true`, `pbr_bake: true` and
+`save_high: false` for TRELLIS.2 single and multi-view jobs. The direct RunPod
+handler still defaults to no CPU handoff for standalone callers.
+
+- Disable `auto_decimate` to bypass source simplification, remeshing and target
+  simplification. The primary textured GLB can feed Blender decimation directly.
+- Disable `pbr_bake` to omit the shared CPU normal and AO pass. GPU material
+  projection and UVs are retained.
+- Enable `save_high` for a second textured GLB under `high_model`. This requires
+  URL output and is independent of the temporary geometry-only CPU input.
+  Without decimation the archive uses the primary GLB before CPU baking.
+
+Full meshes and high models are limited to 64 MiB per GLB. Shared CPU baking
+accepts up to 500,000 triangles per mesh. If a full mesh exceeds the bake
+budget, disable baking or enable decimation. Game Ready uses its own archive.
+
 #### Per-request bake source budget
 
 TRELLIS.2 image jobs with `pbr_bake: true` accept an optional integer

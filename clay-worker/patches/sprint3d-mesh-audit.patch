@@ -24,20 +24,22 @@
 
      torch.cuda.synchronize()
      started = time.perf_counter()
-@@ -133,14 +137,23 @@
+@@ -133,14 +137,24 @@
      scale_extent = (aabb[1] - aabb[0]).max().item()
      resolution = grid.max().item()
      remesh_stats: Dict[str, Any] = {}
 -    mesh.init(*remesh(mesh_module.remeshing, vertices, faces, center, scale_extent, resolution, REMESH_BAND,
 -                      REMESH_PROJECT, bvh, divisor=remesh_divisor, stats=remesh_stats))
-+    if preserve_open:
-+        remesh_stats["preserved_open_boundary"] = True
++    if preserve_open or decimation_target is None:
++        remesh_stats["preserved_open_boundary"] = preserve_open
 +    else:
 +        mesh.init(*remesh(mesh_module.remeshing, vertices, faces, center, scale_extent, resolution, REMESH_BAND,
 +                          REMESH_PROJECT, bvh, divisor=remesh_divisor, stats=remesh_stats))
 +    if inspect_mesh is not None:
 +        inspect_mesh("rebuilt", *mesh.read())
-     simplify(mesh, decimation_target, fast=fast_simplify)
+-    simplify(mesh, decimation_target, fast=fast_simplify)
++    if decimation_target is not None:
++        simplify(mesh, decimation_target, fast=fast_simplify)
      timings["simplify_remesh_s"] = round(time.perf_counter() - started, 3)
      timings["remesh"] = remesh_stats
 
@@ -116,3 +118,23 @@
          with stages.stage("write"):
              export_stats: Dict[str, Any] = {}
              export_glb(output, out_dir / "model.glb", lean="lean_glb_writer" in self.levers, rotation=None,
+@@ -262,6 +263,7 @@
+                     raise RuntimeError(f"expected one decoded mesh, got {len(meshes)}")
+                 mesh = meshes[0]
+                 mesh.fill_holes()
+-                mesh.simplify(SIMPLIFY_BEFORE_EXPORT)
++                if not getattr(self, "retain_source_mesh", False):
++                    mesh.simplify(SIMPLIFY_BEFORE_EXPORT)
+             stats["source_faces"] = int(mesh.faces.shape[0])
+
+@@ -300,7 +302,8 @@
+         mesh = meshes[0]
+         divisor = self._divisor(shape_slat, resolution)
+         with self._launch_config(), stages.stage("export"):
+-            with stages.stage("simplify"):
+-                mesh.simplify(SIMPLIFY_BEFORE_EXPORT)
++            if not getattr(self, "retain_source_mesh", False):
++                with stages.stage("simplify"):
++                    mesh.simplify(SIMPLIFY_BEFORE_EXPORT)
+             stats["source_faces"] = int(mesh.faces.shape[0])
+             with stages.stage("mesh_gpu_phase"):
