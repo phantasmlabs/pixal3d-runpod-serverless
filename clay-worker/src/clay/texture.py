@@ -12,19 +12,17 @@ import base64
 import json
 from pathlib import Path
 
-import httpx
-
+from clay.backend_client import BackendClient
 from clay.config import Config
 
 MAPS = ("base_color", "normal", "roughness", "metallic", "ao")
 
 
-class TextureAssetGenerator:
+class TextureAssetGenerator(BackendClient):
     """Calls the GPU backend to paint a texture set onto a mesh's UVs."""
 
     def __init__(self, config: Config) -> None:
-        self.config = config
-        self.backend_url = config.gpu_backend.url.rstrip("/")
+        super().__init__(config)
         self.provider = config.providers.texture
 
     def texture(
@@ -103,12 +101,3 @@ class TextureAssetGenerator:
             "mesh": str(mesh_out) if mesh_out else None, "decals": decals,
             "provider": self.provider,
         }
-
-    def _post(self, endpoint: str, payload: dict) -> dict:
-        headers = {}
-        if self.config.gpu_backend.api_key:
-            headers["Authorization"] = f"Bearer {self.config.gpu_backend.api_key}"
-        with httpx.Client(timeout=900) as client:
-            resp = client.post(f"{self.backend_url}{endpoint}", json=payload, headers=headers)
-            resp.raise_for_status()
-            return resp.json()

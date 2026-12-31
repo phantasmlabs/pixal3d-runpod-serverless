@@ -14,6 +14,7 @@ from pathlib import Path
 
 import httpx
 
+from clay.backend_client import BackendClient
 from clay.config import Config
 from clay.schemas import Generated3DAsset, GenerationRequest, GenMode, Texture
 
@@ -23,12 +24,11 @@ _ENDPOINTS = {
 }
 
 
-class Generator:
+class Generator(BackendClient):
     """Calls the GPU backend to turn an image/prompt into a raw 3D mesh."""
 
     def __init__(self, config: Config) -> None:
-        self.config = config
-        self.backend_url = config.gpu_backend.url.rstrip("/")
+        super().__init__(config)
         self.provider = config.providers.model
         self.out_dir = Path(tempfile.mkdtemp(prefix="clay_gen_"))
 
@@ -71,15 +71,6 @@ class Generator:
         )
 
     # --- HTTP + asset helpers ------------------------------------------------
-
-    def _post(self, endpoint: str, payload: dict) -> dict:
-        headers = {}
-        if self.config.gpu_backend.api_key:
-            headers["Authorization"] = f"Bearer {self.config.gpu_backend.api_key}"
-        with httpx.Client(timeout=900) as client:
-            resp = client.post(f"{self.backend_url}{endpoint}", json=payload, headers=headers)
-            resp.raise_for_status()
-            return resp.json()
 
     def _fetch_asset(self, result: dict, name: str) -> bytes | None:
         """Materialise an asset from the response: base64 or (relative/absolute) URL."""

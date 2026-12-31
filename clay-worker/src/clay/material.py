@@ -12,20 +12,18 @@ import base64
 import json
 from pathlib import Path
 
-import httpx
-
+from clay.backend_client import BackendClient
 from clay.config import Config
 
 MAPS = ("base_color", "normal", "roughness", "metallic", "ao", "height")
 TILING_KINDS = ("facade", "road", "ground")
 
 
-class MaterialGenerator:
+class MaterialGenerator(BackendClient):
     """Calls the GPU backend to synthesise a tiling PBR material set."""
 
     def __init__(self, config: Config) -> None:
-        self.config = config
-        self.backend_url = config.gpu_backend.url.rstrip("/")
+        super().__init__(config)
         self.provider = config.providers.material
 
     def generate(
@@ -81,12 +79,3 @@ class MaterialGenerator:
         man_path = out / f"{stem}.material.json"
         man_path.write_text(json.dumps(manifest, indent=2))
         return {"manifest": str(man_path), "maps": maps, "kind": kind, "provider": self.provider}
-
-    def _post(self, endpoint: str, payload: dict) -> dict:
-        headers = {}
-        if self.config.gpu_backend.api_key:
-            headers["Authorization"] = f"Bearer {self.config.gpu_backend.api_key}"
-        with httpx.Client(timeout=900) as client:
-            resp = client.post(f"{self.backend_url}{endpoint}", json=payload, headers=headers)
-            resp.raise_for_status()
-            return resp.json()
