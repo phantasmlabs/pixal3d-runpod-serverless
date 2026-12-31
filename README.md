@@ -1,4 +1,38 @@
-# Pixal3D GGUF on Runpod Serverless
+# Pixel3D RunPod Workers
+
+这里维护模型推理、资产后处理、容器镜像和部署脚本。各 Worker 的请求格式和构建说明见对应目录。
+
+| 计算任务 | Worker |
+| --- | --- |
+| 三维建模和网格处理 | [Pixal3D GGUF](#pixal3d-gguf-on-runpod-serverless)、[Clay](clay-worker/README.md) |
+| 骨骼蒙皮和动作 | [SkinTokens](skintokens-worker/README.md)、[FlowHMR](flowhmr-worker/README.md)、[Hunyuan Motion](hunyuan-motion-worker/README.md)、[Kimodo](kimodo-motion-worker/README.md) |
+| 视频和精灵图 | [Hunyuan Video](hunyuan-video-worker/README.md) |
+| 语音、配乐和音效 | [VoxCPM2](voxcpm2-worker/README.md)、[Stable Audio GPU](stable-audio-worker/README.md)、[Small-SFX](stable-audio-sfx-cpu/README.md) |
+| CPU 烘焙、配乐和音效 | [共享 CPU 队列](stable-audio-cpu-benchmark/README.md) |
+
+## Clay 和共享 CPU
+
+GPU 生成高低模后，调用方按[队列协议](stable-audio-cpu-benchmark/README.md)传递签名地址，由 CPU 完成法线和环境光遮蔽烘焙。两个 CPU 构建目标共用[烘焙实现](clay-worker/rp_bake_handler.py)。
+
+在仓库根目录选择构建目标。
+
+| 用途 | 构建命令 |
+| --- | --- |
+| Clay 图文建模（默认） | `docker build --platform linux/amd64 --target combined clay-worker` |
+| 仅图片建模 | `docker build --platform linux/amd64 --target trellis2 clay-worker` |
+| 共享 CPU（默认） | `docker build --platform linux/amd64 -f stable-audio-cpu-benchmark/Dockerfile --target shared .` |
+| 兼容原独立烘焙队列 | `docker build --platform linux/amd64 -f stable-audio-cpu-benchmark/Dockerfile --target pbr-bake .` |
+
+在 Python 3.12 虚拟环境中执行以下命令，可一次测试根目录 Worker、共享 CPU 和 Clay。设置 `CLAY_BLENDER` 指向本机 Blender 可执行文件后会包含真实烘焙测试。
+
+```sh
+python -m pip install './clay-worker[dev,postprocess]'
+scripts/test-workers.sh
+```
+
+---
+
+## Pixal3D GGUF on Runpod Serverless
 
 A queue-based worker that turns a single image into a textured GLB. It uses [Aero-Ex Pixal3D GGUF](https://huggingface.co/Aero-Ex/Pixal3D-GGUF) Q8_0 flow checkpoints and the matching FP16 decoders with [Tencent's Pixal3D pipeline](https://github.com/TencentARC/Pixal3D). The loader restores each flow model's native PyTorch weights once at startup.
 
