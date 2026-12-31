@@ -26,6 +26,15 @@ def parse_input(data, job_key):
     return prompt.strip(), seconds, seed
 
 
+def parse_gpu_input(data, job_key):
+    if isinstance(data, dict) and (
+        data.get("operation", "generate") != "generate"
+        or any(key in data for key in ("reference_id", "strength", "inpaint_range"))
+    ):
+        raise ValueError("Reference uploads, variations and inpainting require the Small-Music CPU endpoint")
+    return parse_input(data, job_key)
+
+
 class AudioWorker:
     def __init__(self):
         import boto3
@@ -55,7 +64,7 @@ class AudioWorker:
 
         job_key = hashlib.sha256(job["id"].encode()).hexdigest()
         try:
-            prompt, seconds, seed = parse_input(job.get("input"), job_key)
+            prompt, seconds, seed = parse_gpu_input(job.get("input"), job_key)
         except ValueError as error:
             return {"error": str(error)}
 

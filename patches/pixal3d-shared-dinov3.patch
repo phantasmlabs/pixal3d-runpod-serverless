@@ -1,0 +1,166 @@
+diff --git a/pixal3d/models/sc_vaes/sparse_unet_vae.py b/pixal3d/models/sc_vaes/sparse_unet_vae.py
+index b9902a1..1519f6d 100644
+--- a/pixal3d/models/sc_vaes/sparse_unet_vae.py
++++ b/pixal3d/models/sc_vaes/sparse_unet_vae.py
+@@ -517,6 +517,11 @@ class SparseUnetVaeDecoder(nn.Module):
+             for j, block in enumerate(res):
+                 if i < len(self.blocks) - 1 and j == len(res) - 1:
++                    if i + 1 == upsample_times and not self.training and type(block) is SparseResBlockC2S3d:
++                        # The next level only reads coordinates. Use the same subdivision
++                        # and spatial mapping without computing features that get discarded.
++                        subdivision = block.to_subdiv(h)
++                        mask = subdivision.replace(subdivision.feats > 0)
++                        return block.updown(mask, mask).coords
+                     h, sub = block(h)
+                 else:
+                     h = block(h)
+-       
+\ No newline at end of file
+diff --git a/pixal3d/pipelines/pixal3d_image_to_3d.py b/pixal3d/pipelines/pixal3d_image_to_3d.py
+--- a/pixal3d/pipelines/pixal3d_image_to_3d.py
++++ b/pixal3d/pipelines/pixal3d_image_to_3d.py
+@@ -619,6 +619,8 @@
+         return_latent: bool = False,
+         pipeline_type: Optional[str] = None,
+         max_num_tokens: int = 49152,
++        *,
++        stage_finished: Optional[Callable[[str], None]] = None,
+     ) -> List[MeshWithVoxel]:
+         """
+         Run the Pixal3D pipeline (proj mode, cascade).
+@@ -638,6 +640,7 @@
+             return_latent (bool): Whether to return the latent codes.
+             pipeline_type (str): The type of the pipeline. Options: '1024_cascade', '1536_cascade'.
+             max_num_tokens (int): The maximum number of tokens to use.
++            stage_finished: Optional callback after each generation stage.
+         """
+         # Check pipeline type
+         pipeline_type = pipeline_type or self.default_pipeline_type
+@@ -684,6 +687,8 @@
+         )
+         del cond_ss
+         torch.cuda.empty_cache()
++        if stage_finished is not None:
++            stage_finished("sparse_structure")
+
+         # ---- Stage 2: Shape LR 512 (proj) ----
+         cond_shape_lr = self.get_proj_cond_shape(
+@@ -698,6 +703,8 @@
+         )
+         del cond_shape_lr
+         torch.cuda.empty_cache()
++        if stage_finished is not None:
++            stage_finished("shape_low")
+
+         # ---- Stage 3a: Upsample LR → HR ----
+         if self.low_vram:
+@@ -707,6 +714,8 @@
+         if self.low_vram:
+             self.models['shape_slat_decoder'].cpu()
+             self.models['shape_slat_decoder'].low_vram = False
++        if stage_finished is not None:
++            stage_finished("shape_decoder_upsample")
+
+         lr_resolution = 512
+         actual_hr_resolution = hr_resolution
+@@ -725,6 +734,8 @@
+         actual_grid_res = actual_hr_resolution // 16
+         del lr_slat, hr_coords, quant_coords
+         torch.cuda.empty_cache()
++        if stage_finished is not None:
++            stage_finished("shape_quantize")
+
+         # ---- Stage 3b: Shape HR (proj) ----
+         cond_shape_hr = self.get_proj_cond_shape(
+@@ -757,6 +768,8 @@
+         shape_slat = hr_slat * std + mean
+         del cond_shape_hr, noise_hr, hr_slat, hr_coords_unique
+         torch.cuda.empty_cache()
++        if stage_finished is not None:
++            stage_finished("shape_high")
+
+         # ---- Stage 4: Texture (proj) ----
+         tex_grid_res = actual_hr_resolution // 16
+@@ -773,10 +786,14 @@
+         )
+         del cond_tex
+         torch.cuda.empty_cache()
++        if stage_finished is not None:
++            stage_finished("texture")
+
+         # ---- Stage 5: Decode ----
+         res = actual_hr_resolution
+         out_mesh = self.decode_latent(shape_slat, tex_slat, res)
++        if stage_finished is not None:
++            stage_finished("decode")
+         if return_latent:
+             return out_mesh, (shape_slat, tex_slat, res)
+         else:
+diff --git a/pixal3d/trainers/flow_matching/mixins/image_conditioned_proj.py b/pixal3d/trainers/flow_matching/mixins/image_conditioned_proj.py
+index 0f721e0..f5d67e7 100644
+--- a/pixal3d/trainers/flow_matching/mixins/image_conditioned_proj.py
++++ b/pixal3d/trainers/flow_matching/mixins/image_conditioned_proj.py
+@@ -6,4 +6,6 @@ supporting camera-aware 3D-to-2D feature mapping.
+ """
+
++from contextlib import contextmanager
++from contextvars import ContextVar
+ from typing import *
+ import os
+@@ -438,4 +440,18 @@ def compute_relative_calc_mat(
+ # =============================================================================
+
++_dinov3_request = ContextVar("dinov3_request", default=None)
++
++
++@contextmanager
++def cache_dinov3_features(image: Image.Image):
++    """Reuse frozen backbone features for the same PIL image within one request."""
++    features = {}
++    token = _dinov3_request.set((image, features))
++    try:
++        yield
++    finally:
++        _dinov3_request.reset(token)
++
++
+ class DinoV3ProjFeatureExtractor(nn.Module):
+     """
+@@ -465,4 +481,6 @@ class DinoV3ProjFeatureExtractor(nn.Module):
+         use_naf_upsample: bool = False,
+         naf_target_size: Optional[List[int]] = None,
++        *,
++        dino_model: Optional[DINOv3ViTModel] = None,
+     ):
+         super().__init__()
+@@ -479,5 +497,5 @@ class DinoV3ProjFeatureExtractor(nn.Module):
+         
+         # Load DINOv3 model (frozen, no trainable params in this module)
+-        self.model = DINOv3ViTModel.from_pretrained(model_name)
++        self.model = DINOv3ViTModel.from_pretrained(model_name) if dino_model is None else dino_model
+         self.model.eval()
+         self.model.requires_grad_(False)
+@@ -582,4 +600,12 @@ class DinoV3ProjFeatureExtractor(nn.Module):
+               where proj_channels = embed_dim (no NAF) or embed_dim*2 (with NAF)
+         """
++        request = _dinov3_request.get()
++        cache = None
++        if (request is not None and not self.training and isinstance(image, list)
++                and len(image) == 1 and image[0] is request[0]):
++            weight = self.model.embeddings.patch_embeddings.weight
++            cache_key = (self.model, self.image_size, weight.device, weight.dtype)
++            cache = request[1]
++
+         # Handle input types
+         if isinstance(image, torch.Tensor):
+@@ -605,5 +631,9 @@ class DinoV3ProjFeatureExtractor(nn.Module):
+         # Extract DINOv3 features (frozen, no gradients)
+         with torch.no_grad():
+-            z = self.extract_features(image)
++            z = cache.get(cache_key) if cache is not None else None
++            if z is None:
++                z = self.extract_features(image)
++                if cache is not None:
++                    cache[cache_key] = z
+             
+             # Split into CLS token, register tokens, and patch tokens

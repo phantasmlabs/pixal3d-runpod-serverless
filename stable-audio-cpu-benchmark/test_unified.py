@@ -1,6 +1,7 @@
 import os
+import sys
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 import wave
 
 import handler
@@ -10,11 +11,12 @@ import sfx
 @patch.dict(os.environ, {"STABLE_AUDIO_OUTPUT_BUCKET": "test"})
 class UnifiedAudio(unittest.TestCase):
     def setUp(self):
-        self.worker = handler.CpuAudioWorker.__new__(handler.CpuAudioWorker)
-        self.worker.bucket = "test"
+        self.worker = handler.CpuAudioWorker()
         self.worker.storage = Mock()
         self.worker.storage.generate_presigned_url.return_value = "https://example.test/output"
-        self.worker.weight_setup_ms = 99
+        weights = patch.object(handler, "prepare_weights", return_value=99)
+        self.weights = weights.start()
+        self.addCleanup(weights.stop)
         sfx.render.cache_clear()
         self.addCleanup(sfx.render.cache_clear)
 
@@ -42,6 +44,7 @@ class UnifiedAudio(unittest.TestCase):
                 self.assertTrue(obj["Key"].startswith(f"stable-audio/{prefix}/"))
                 self.assertEqual(obj["Bucket"], "test")
             self.assertEqual(run.call_count, 3)
+            self.assertEqual(self.weights.call_args_list, [call("sm-music"), call("sm-sfx"), call("sm-music")])
 
     def test_invalid_requests_never_render(self):
         with patch.object(handler.subprocess, "run") as run:
@@ -52,6 +55,7 @@ class UnifiedAudio(unittest.TestCase):
                 self.assertIn("error", self.dispatch(model="small-sfx", prompt="tap", **extra))
             run.assert_not_called()
             self.assertFalse(self.worker.storage.mock_calls)
+            self.weights.assert_not_called()
 
     def test_music_upload_compatibility(self):
         result = self.dispatch(operation="create_reference_upload", content_type="audio/wav", size_bytes=123)
@@ -60,3 +64,20 @@ class UnifiedAudio(unittest.TestCase):
         self.assertEqual(handler.reference_options({"reference_id": result["reference_id"]}, 6)[1], 0.65)
         edit = {"reference_id": result["reference_id"], "inpaint_range": [1, 2]}
         self.assertEqual(handler.reference_options(edit, 6)[2], [1, 2])
+        self.weights.assert_not_called()
+
+
+class CpuWeights(unittest.TestCase):
+    def test_prepare_each_model_once_and_only_when_requested(self):
+        weights = Mock(SHARED=[("text", None)])
+        weights.dit_rel.side_effect = lambda model, precision: model
+        weights.dec_rel.return_value = "decoder"
+        sfx.prepare_weights.cache_clear()
+        self.addCleanup(sfx.prepare_weights.cache_clear)
+        with patch.dict(sys.modules, weights=weights), patch.object(sys, "path", sys.path.copy()):
+            sfx.prepare_weights("sm-sfx")
+            sfx.prepare_weights("sm-sfx")
+            self.assertCountEqual(weights.ensure_local.call_args_list,
+                                  [call("text"), call("sm-sfx"), call("decoder")])
+            sfx.prepare_weights("sm-music")
+            self.assertEqual(weights.dit_rel.call_args_list, [call("sm-sfx", "w8a8"), call("sm-music", "w8a8")])

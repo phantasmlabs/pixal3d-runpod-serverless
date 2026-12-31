@@ -17,6 +17,30 @@ SCRIPTS = Path("/opt/stable-audio/optimized/tflite/scripts")
 THREADS = 2
 
 
+def storage_client():
+    import boto3
+    from botocore.config import Config
+
+    if not os.environ.get("STABLE_AUDIO_OUTPUT_BUCKET"):
+        raise ValueError("STABLE_AUDIO_OUTPUT_BUCKET is required for audio")
+    return boto3.client("s3", endpoint_url=os.environ.get("STABLE_AUDIO_OUTPUT_ENDPOINT_URL"),
+                        config=Config(signature_version="s3v4", request_checksum_calculation="when_required"))
+
+
+@lru_cache(maxsize=2)
+def prepare_weights(variant):
+    """Prepare only the requested DiT. Both CPU models use the same decoder."""
+    if str(SCRIPTS) not in sys.path:
+        sys.path.insert(0, str(SCRIPTS))
+    from weights import SHARED, dec_rel, dit_rel, ensure_local
+
+    begin = time.perf_counter()
+    files = [SHARED[0][0], dit_rel(variant, "w8a8"), dec_rel("same-s", "w8a8")]
+    with ThreadPoolExecutor(len(files)) as pool:
+        list(pool.map(ensure_local, files))
+    return round((time.perf_counter() - begin) * 1000)
+
+
 def options(data, job_key):
     if not isinstance(data, dict) or data.get("model", "small-sfx") != "small-sfx":
         raise ValueError("Expected small-sfx input")
@@ -57,6 +81,10 @@ def handler(job, *, storage=None, setup_ms=0):
         args = options(job.get("input"), job_key)
     except ValueError as error:
         return {"error": str(error)}
+    return generate(job_key, args, storage=storage, setup_ms=setup_ms)
+
+
+def generate(job_key, args, *, storage, setup_ms):
     start = time.perf_counter()
     audio = render(*args)
     ready = time.perf_counter()
@@ -70,17 +98,6 @@ def handler(job, *, storage=None, setup_ms=0):
 
 
 if __name__ == "__main__":
-    import boto3
-    from botocore.config import Config
     from runpod.serverless import start
 
-    sys.path.insert(0, str(SCRIPTS))
-    from weights import SHARED, dec_rel, dit_rel, ensure_local
-
-    storage = boto3.client("s3", endpoint_url=os.environ.get("STABLE_AUDIO_OUTPUT_ENDPOINT_URL"),
-                           config=Config(signature_version="s3v4", request_checksum_calculation="when_required"))
-    begin = time.perf_counter()
-    with ThreadPoolExecutor(3) as pool:
-        list(pool.map(ensure_local, [SHARED[0][0], dit_rel("sm-sfx", "w8a8"), dec_rel("same-s", "w8a8")]))
-    setup_ms = round((time.perf_counter() - begin) * 1000)
-    start({"handler": partial(handler, storage=storage, setup_ms=setup_ms)})
+    start({"handler": partial(handler, storage=storage_client(), setup_ms=prepare_weights("sm-sfx"))})

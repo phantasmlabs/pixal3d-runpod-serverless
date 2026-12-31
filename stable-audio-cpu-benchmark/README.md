@@ -1,39 +1,20 @@
-# Shared CPU API for Stable Audio and Clay PBR baking
+# 共享 CPU 队列 · Clay PBR 和 Stable Audio 3
+
+在仓库根目录使用 `docker build --platform linux/amd64 -f stable-audio-cpu-benchmark/Dockerfile .` 构建。共享队列按请求类型分发，只有音频生成任务才会按需准备对应模型的权重。参考音频上传只使用对象存储。原有音频请求和返回字段保持不变。
+
+## Clay PBR 烘焙（仅服务端）
+
+GPU 返回 `output.pbr_bake` 后，服务端保存其中的 `glb_url`，只把同一资产的 `high_url`、`low_url`、`put_url` 和 `operation: "pbr_bake"` 放入 CPU 请求的 `input`。在顶层设置 `policy.executionTimeout` 为 720000 毫秒。服务端按原任务 ID 轮询，保留原低模以便重试，避免把签名地址写入日志。
+
+[烘焙进程](../clay-worker/rp_bake_handler.py) 通过标准输入接收签名地址，不继承音频凭据。共享模式限制每个网格最多 50 万三角面，高模 48 MiB，低模和输出各 64 MiB，贴图内嵌且交付图集最大 2048 × 2048。进程超时为 680 秒。完成后返回 `format`、`size_bytes`、`bake_job_s` 和 `quality`，成品写到指定的 GLB 对象。
+
+## Audio jobs
 
 Use the RunPod API key with `POST /v2/{endpoint_id}/run` to submit a generation
 job and `GET /v2/{endpoint_id}/status/{job_id}` to check its result. Completed
 generation jobs return a signed WAV URL in `output.audio_url`.
 
-Both models use the same queue and storage credentials. Each worker downloads
-both sets of weights, then runs one job at a time. The existing music CPU
-endpoint can be upgraded in place. Build from the repository root using
-`docker build -f stable-audio-cpu-benchmark/Dockerfile .`.
-
-## Bake a Clay model (server only)
-
-Use the same queue with `input.operation` set to `pbr_bake`. Forward only the matching
-Clay handoff's `high_url`, `low_url` and `put_url`. Keep the download URL on the
-server. Set top-level `policy.executionTimeout` to 720000 ms for baking only.
-The caller limits concurrent bakes across the pool to one, keeps the original
-low mesh for recovery and polls the submitted job ID. Audio clients are unchanged.
-The response has `format: "glb"`, size, bake time and quality counters. Signed
-URLs must stay out of logs, client responses and saved test fixtures.
-
-The isolated baker vendors the required MIT-licensed subset of phantasmlabs/clay
-at 134f29d302ddcaf077cb9f0f4ce1898a4a07750f (see baker/LICENSE). It uses a
-credential-free subprocess, embedded textures up to 2048 square, an input
-triangle limit of 500,000 per mesh and a 680 s whole-process deadline.
-
-## Generate a sound effect
-
-Send `{"input":{"model":"small-sfx","prompt":"Short wooden click","seconds":2,"seed":42}}`.
-The default is 4 seconds. SFX accepts text only. Verify `output.model` before
-using the result. See [SFX](../stable-audio-sfx-cpu/README.md) for the CLI.
-
-## Generate music from text
-
-Use `model: "small-music"` or omit it for compatibility with existing clients.
-Music is the only model that accepts reference uploads, variations and inpainting.
+## Generate from text
 
 ```json
 {
@@ -114,3 +95,7 @@ is used as context and is re-decoded by the model.
   }
 }
 ```
+
+## Small-SFX 使用同一端点
+
+提交 `{"input":{"model":"small-sfx","prompt":"Short wooden button click","seconds":4}}` 生成音效，回包中的 `model` 为 `small-sfx`。配乐请求默认使用 `small-music`，沿用参考音频上传、变奏和区间重生成。音效仅接受文本生成，默认时长 4 秒。

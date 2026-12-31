@@ -14,6 +14,8 @@ permissions:
 
 jobs:
   build:
+    # Only the original deployment repository publishes images automatically.
+    if: github.event_name == 'workflow_dispatch' || github.repository == 'Phantomxm2021/pixal3d-runpod-serverless'
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:

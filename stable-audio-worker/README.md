@@ -37,3 +37,5 @@ curl -fsS "https://api.runpod.ai/v2/$RUNPOD_ENDPOINT_ID/status/$JOB_ID" \
 ```
 
 `seconds` accepts integers from 1 to 120 and defaults to 60. `seed` is optional. A completed job returns an `output.audio_url` valid for one hour. Use `delayTime` to track queue and startup latency, and `output.generation_ms` and `output.delivery_ms` to track generation and file delivery. Manage retention through the bucket lifecycle settings.
+
+Use the [Small-Music CPU endpoint](../stable-audio-cpu-benchmark/README.md) for reference uploads, variations, and inpainting. The GPU worker rejects those requests so they cannot silently run as text-to-audio jobs.

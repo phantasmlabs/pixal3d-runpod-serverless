@@ -1,19 +1,55 @@
-name: Build Stable Audio CPU Benchmark Image
+name: Clay and shared CPU workers
 
 on:
   workflow_dispatch:
-  push:
-    branches: ['codex/stable-audio-runpod']
+  pull_request:
     paths:
+      - 'clay-worker/**'
       - 'stable-audio-cpu-benchmark/**'
+      - 'stable-audio-sfx-cpu/**'
+      - 'stable-audio-worker/handler.py'
+      - 'scripts/test-workers.sh'
+      - '.dockerignore'
+      - '.github/workflows/build-stable-audio-cpu-benchmark.yml'
+  push:
+    branches: [main, 'codex/stable-audio-runpod']
+    paths:
+      - 'clay-worker/**'
+      - 'stable-audio-cpu-benchmark/**'
+      - 'stable-audio-sfx-cpu/**'
+      - 'stable-audio-worker/handler.py'
+      - 'scripts/test-workers.sh'
+      - '.dockerignore'
       - '.github/workflows/build-stable-audio-cpu-benchmark.yml'
 
 permissions:
   contents: read
-  packages: write
 
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install './clay-worker[dev,postprocess]'
+      - run: cd clay-worker && ruff check src tests rp_bake_handler.py
+      - run: scripts/test-workers.sh
+
   build:
+    needs: test
+    permissions:
+      contents: read
+      packages: write
+    # Only the original deployment repository publishes images automatically.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/codex/stable-audio-runpod' &&
+       github.repository == 'Phantomxm2021/pixal3d-runpod-serverless')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -32,12 +68,13 @@ jobs:
 
       - uses: docker/setup-buildx-action@v3
 
-      - name: Build and publish CPU benchmark
+      - name: Build and publish shared CPU image
         id: image
         uses: docker/build-push-action@v6
         with:
           context: .
           file: stable-audio-cpu-benchmark/Dockerfile
+          target: shared
           platforms: linux/amd64
           push: true
           tags: ${{ env.IMAGE }}:cpu-${{ github.sha }}

@@ -1,0 +1,67 @@
+diff --git a/o_voxel/postprocess.py b/o_voxel/postprocess.py
+--- a/o_voxel/postprocess.py
++++ b/o_voxel/postprocess.py
+@@ -31,6 +31,9 @@
+     mesh_cluster_smooth_strength=1,
+     verbose: bool = False,
+     use_tqdm: bool = False,
++    *,
++    uv_backend="legacy",
++    stage_finished=None,
+ ):
+     """
+     Convert an extracted mesh to a GLB file.
+@@ -120,6 +123,8 @@
+     if verbose:
+         print(f"Building BVH for current mesh...", end='', flush=True)
+     bvh = cumesh.cuBVH(vertices, faces)
++    if stage_finished is not None:
++        stage_finished("bvh")
+     if use_tqdm:
+         pbar.update(1)
+     if verbose:
+@@ -201,13 +206,25 @@
+-    out_vertices, out_faces, out_uvs, out_vmaps = mesh.uv_unwrap(
+-        compute_charts_kwargs={
+-            "threshold_cone_half_angle_rad": mesh_cluster_threshold_cone_half_angle_rad,
+-            "refine_iterations": mesh_cluster_refine_iterations,
+-            "global_iterations": mesh_cluster_global_iterations,
+-            "smooth_strength": mesh_cluster_smooth_strength,
+-        },
+-        return_vmaps=True,
+-        verbose=verbose,
+-    )
++    if stage_finished is not None:
++        stage_finished("mesh")
++    if uv_backend == "sprint3d":
++        from scripts.gpu_uv_atlas import unwrap_gpu
++
++        current_vertices, current_faces = mesh.read()
++        out_vertices, out_faces, out_uvs, out_vmaps = unwrap_gpu(
++            current_vertices, current_faces, texture_size,
++        )
++    else:
++        out_vertices, out_faces, out_uvs, out_vmaps = mesh.uv_unwrap(
++            compute_charts_kwargs={
++                "threshold_cone_half_angle_rad": mesh_cluster_threshold_cone_half_angle_rad,
++                "refine_iterations": mesh_cluster_refine_iterations,
++                "global_iterations": mesh_cluster_global_iterations,
++                "smooth_strength": mesh_cluster_smooth_strength,
++            },
++            return_vmaps=True,
++            verbose=verbose,
++        )
++    if stage_finished is not None:
++        stage_finished("uv")
+     out_vertices = out_vertices.cuda()
+     out_faces = out_faces.cuda()
+     out_uvs = out_uvs.cuda()
+@@ -264,6 +281,8 @@
+         grid=((valid_pos - aabb[0]) / voxel_size).reshape(1, -1, 3),
+         mode='trilinear',
+     )
++    if stage_finished is not None:
++        stage_finished("texture_bake")
+     if use_tqdm:
+         pbar.update(1)
+     if verbose:

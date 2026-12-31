@@ -1,7 +1,7 @@
 """One RunPod CPU queue for Small-Music, Small-SFX and Clay PBR baking."""
 
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from functools import cached_property
 import hashlib
 import json
 import os
@@ -16,9 +16,9 @@ import wave
 
 import sfx
 from gpu_handler import parse_input
+from sfx import SCRIPTS, prepare_weights, storage_client
 
 
-SCRIPTS = Path("/opt/stable-audio/optimized/tflite/scripts")
 PRECISION = "w8a8"
 THREADS = 4
 REFERENCE_PREFIX = "stable-audio/references/"
@@ -28,6 +28,7 @@ UPLOAD_URL_SECONDS = 600
 SAMPLE_RATE = 44100
 SAMPLES_PER_LATENT = 4096
 BAKE_URLS = {"high_url", "low_url", "put_url"}
+CLAY_DIR = Path(__file__).resolve().parents[1] / "clay-worker"
 
 
 def run_baker(data):
@@ -38,9 +39,10 @@ def run_baker(data):
     # No audio credentials or signed URLs in the child environment, command line or logs.
     with TemporaryDirectory() as scratch:
         env = {"HOME": scratch, "TMPDIR": scratch, "PATH": "/usr/local/bin:/usr/bin:/bin",
+               "PYTHONPATH": os.pathsep.join(("/opt/baker-libs", str(CLAY_DIR / "src"))),
                "CLAY_BLENDER": "/opt/blender/blender", "OPENBLAS_NUM_THREADS": "1"}
-        script = Path(__file__).resolve().parent / "baker" / "main.py"
-        with subprocess.Popen([sys.executable, "-Bs", str(script)], env=env, cwd=scratch,
+        script = CLAY_DIR / "rp_bake_handler.py"
+        with subprocess.Popen([sys.executable, "-Bs", str(script), "--stdio"], env=env, cwd=scratch,
                               start_new_session=True, stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as child:
             try:
@@ -93,26 +95,13 @@ def reference_options(data, seconds):
 
 
 class CpuAudioWorker:
-    def __init__(self):
-        import boto3
-        from botocore.config import Config
+    @cached_property
+    def storage(self):
+        return storage_client()
 
-        self.bucket = os.environ["STABLE_AUDIO_OUTPUT_BUCKET"]
-        self.storage = boto3.client(
-            "s3",
-            endpoint_url=os.environ.get("STABLE_AUDIO_OUTPUT_ENDPOINT_URL"),
-            config=Config(signature_version="s3v4", request_checksum_calculation="when_required"),
-        )
-
-        sys.path.insert(0, str(SCRIPTS))
-        from weights import SHARED, dec_rel, dit_rel, ensure_local
-
-        started = time.perf_counter()
-        files = [SHARED[0][0], dit_rel("sm-music", PRECISION),
-                 dit_rel("sm-sfx", PRECISION), dec_rel("same-s", PRECISION)]
-        with ThreadPoolExecutor(max_workers=len(files)) as pool:
-            list(pool.map(ensure_local, files))
-        self.weight_setup_ms = round((time.perf_counter() - started) * 1000)
+    @cached_property
+    def bucket(self):
+        return os.environ["STABLE_AUDIO_OUTPUT_BUCKET"]
 
     def create_reference_upload(self, data, reference_id):
         content_type = data.get("content_type")
@@ -191,7 +180,8 @@ class CpuAudioWorker:
                 # Existing music and reference clients omit model.
                 model = data.get("model", "small-music")
                 if model == "small-sfx":
-                    return sfx.handler(job, storage=self.storage, setup_ms=self.weight_setup_ms)
+                    args = sfx.options(data, job_key)
+                    return sfx.generate(job_key, args, storage=self.storage, setup_ms=prepare_weights("sm-sfx"))
                 if model != "small-music":
                     raise ValueError("model must be small-music or small-sfx")
                 operation = data.get("operation", "generate")
@@ -201,6 +191,7 @@ class CpuAudioWorker:
                     raise ValueError("operation must be generate or create_reference_upload")
             prompt, seconds, seed = parse_input(data, job_key)
             reference_id, strength, span = reference_options(data, seconds)
+            storage = self.storage
         except ValueError as error:
             return {"error": str(error)}
 
@@ -229,6 +220,7 @@ class CpuAudioWorker:
                     command.extend(["--inpaint-range", f"{span[0]},{span[1]}"])
                     mode = "inpaint"
 
+            setup_ms = prepare_weights("sm-music")
             started = time.perf_counter()
             subprocess.run(command, check=True, timeout=180)
             render_ms = round((time.perf_counter() - started) * 1000)
@@ -241,8 +233,8 @@ class CpuAudioWorker:
             started = time.perf_counter()
             key = f"stable-audio/cpu-benchmark/{job_key}.wav"
             with wav_path.open("rb") as wav:
-                self.storage.put_object(Bucket=self.bucket, Key=key, Body=wav, ContentType="audio/wav")
-            audio_url = self.storage.generate_presigned_url(
+                storage.put_object(Bucket=self.bucket, Key=key, Body=wav, ContentType="audio/wav")
+            audio_url = storage.generate_presigned_url(
                 "get_object", Params={"Bucket": self.bucket, "Key": key}, ExpiresIn=3600
             )
 
@@ -255,7 +247,7 @@ class CpuAudioWorker:
             "seconds": seconds,
             "seed": seed,
             "sample_rate": sample_rate,
-            "weight_setup_ms": self.weight_setup_ms,
+            "weight_setup_ms": setup_ms,
             "render_ms": render_ms,
             "upload_ms": round((time.perf_counter() - started) * 1000),
         }
